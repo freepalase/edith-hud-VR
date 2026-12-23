@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E.D.I.T.H. HUD</title>
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#07131c;color:#cff4ff;font:500 18px Rajdhani,sans-serif}
+main{max-width:640px;margin:auto;padding:20px}
+input{display:block;width:100%;box-sizing:border-box;margin:4px 0 14px;padding:10px;background:#0d2231;border:1px solid #2b6580;color:inherit;font:inherit}
+button{font:700 20px Rajdhani,sans-serif;padding:12px 18px;margin:0 8px 8px 0;background:#5fd4ff;color:#07131c;border:0;cursor:pointer}
+canvas.preview{display:block;width:100%;margin-top:12px;background:linear-gradient(#53616b,#2c3338)}
+</style>
+</head>
+<body>
+<main>
+<h1>E.D.I.T.H.</h1>
+<label>Ville pour la météo<input id="city" value="Marseille"></label>
+<label>Canal ntfy secret (notifications du téléphone)<input id="topic" placeholder="ex. edith-k7q9x2m4p8"></label>
+<label>Musiques à lire dans le casque<input id="files" type="file" accept="audio/*" multiple></label>
+<button id="vr">Lancer sur le casque</button>
+<button id="pv">Aperçu à l’écran</button>
+<p>Dans le casque : gâchette ou pincement = lecture/pause. Bouton de prise (grip) = minuteur 1, 5, 10 min, puis arrêt.</p>
+<p id="msg"></p>
+<div id="slot"></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const cv=document.createElement('canvas'); cv.width=1600; cv.height=1000; cv.className='preview';
+const g=cv.getContext('2d');
+const audio=new Audio();
+let start=0, temp='--°', notes=[], phone=null, tracks=[], ti=0, end=0, step=0, ac, es, running=false;
+
+try{$('topic').value=localStorage.edithTopic||'';$('city').value=localStorage.edithCity||'Marseille'}catch(e){}
+
+$('files').onchange=e=>{tracks=[...e.target.files];ti=0;load()};
+function load(){ if(tracks[ti]) audio.src=URL.createObjectURL(tracks[ti]) }
+audio.onended=()=>{ if(!tracks.length)return; ti=(ti+1)%tracks.length; load(); audio.play() };
+function toggle(){ if(tracks.length) audio.paused?audio.play():audio.pause() }
+function timer(){ step=(step+1)%4; const m=[0,1,5,10][step]; end=m?Date.now()+m*60000:0 }
+function beep(){ if(!ac)return; [0,.25,.5].forEach(t=>{const o=ac.createOscillator(),v=ac.createGain();o.frequency.value=1200;v.gain.value=.08;o.connect(v).connect(ac.destination);o.start(ac.currentTime+t);o.stop(ac.currentTime+t+.12)}) }
+
+async function weather(){
+  try{
+    const c=encodeURIComponent($('city').value);
+    const p=(await (await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=1&language=fr&name=${c}`)).json()).results[0];
+    const w=await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.latitude}&longitude=${p.longitude}&current=temperature_2m`)).json();
+    temp=Math.round(w.current.temperature_2m)+'°C';
+  }catch(e){temp='--°'}
+}
+
+// On ne garde que le type et l’expéditeur, jamais le contenu du message
+function receive(text){
+  let m;
+  if(m=text.match(/^MUSIQUE:\s*(.+)/i)) phone={title:m[1],playing:true};
+  else if(/^PAUSE/i.test(text)){ if(phone) phone.playing=false }
+  else if(m=text.match(/^(SMS|APPEL|DISCORD)(?::\s*([^\n:]{1,24}))?/i)){
+    notes.unshift({t:m[1].toUpperCase()+(m[2]?': '+m[2]:''),at:Date.now()});
+    notes=notes.slice(0,3); beep();
+  }
+}
+function listen(){
+  const t=$('topic').value.trim(); if(es)es.close(); if(!t)return;
+  es=new EventSource(`https://ntfy.sh/${encodeURIComponent(t)}/sse`);
+  es.onmessage=e=>receive(JSON.parse(e.data).message||'');
+}
+
+function init(){
+  try{localStorage.edithTopic=$('topic').value;localStorage.edithCity=$('city').value}catch(e){}
+  ac=ac||new AudioContext(); weather(); listen(); start=performance.now();
+  if(!running){running=true; setInterval(weather,600000)}
+}
+
+function text(s,x,y,size,color='#cff4ff',align='left'){
+  g.font=`700 ${size}px Rajdhani,sans-serif`; g.textAlign=align; g.textBaseline='middle';
+  g.shadowColor='#001018'; g.shadowBlur=14; g.fillStyle=color; g.fillText(s,x,y); g.shadowBlur=0;
+}
+function line(pts,color='#5fd4ff',w=4){ g.strokeStyle=color;g.lineWidth=w;g.beginPath();pts.forEach((p,i)=>i?g.lineTo(...p):g.moveTo(...p));g.stroke() }
+function arc(r,a,b,w){ g.strokeStyle='#5fd4ff';g.lineWidth=w;g.beginPath();g.arc(800,500,r,a,b);g.stroke() }
+
+function draw(){
+  const t=(performance.now()-start)/1000;
+  g.clearRect(0,0,1600,1000);
+  if(t<4.5){
+    if(t<1.6){
+      const y=t/1.6*1000, gr=g.createLinearGradient(0,y-90,0,y);
+      gr.addColorStop(0,'rgba(95,212,255,0)'); gr.addColorStop(1,'rgba(95,212,255,.55)');
+      g.fillStyle=gr; g.fillRect(0,y-90,1600,90);
+    }
+    if(t>1.2){
+      const k=Math.min((t-1.2)/1.6,1), e=1-Math.pow(1-k,3), r=320-200*e, rot=(1-e)*5;
+      for(let i=0;i<4;i++) arc(r,rot+i*1.57+.25,rot+i*1.57+1.32,5);
+      for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]) line([[800+dx*(r+15),500+dy*(r+15)],[800+dx*(r+60),500+dy*(r+60)]]);
+    }
+    if(t>2.9) text('E.D.I.T.H. READY'.slice(0,Math.floor((t-2.9)*22)),800,720,80,'#cff4ff','center');
+    return;
+  }
+  // Centre volontairement presque vide pour voir la pièce
+  arc(14,0,6.29,3);
+  // Verres : deux équerres hautes, comme une monture
+  line([[60,170],[60,90],[140,60],[620,60]]); line([[1540,170],[1540,90],[1460,60],[980,60]]);
+
+  const now=new Date();
+  text(now.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}),100,135,92);
+  text(temp,105,215,48,'#5fd4ff');
+  if(end){
+    const s=Math.ceil((end-Date.now())/1000);
+    if(s<=0){ if(s>-1&&step){beep();step=0} text('TEMPS ÉCOULÉ',800,100,52,'#ffb547','center'); if(s<-6)end=0 }
+    else text(`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`,800,100,58,'#cff4ff','center');
+  }
+  notes=notes.filter(n=>Date.now()-n.at<12000);
+  notes.forEach((n,i)=>{
+    const y=140+i*78;
+    line([[1505,y-28],[1505,y+28]],'#ffb547',10);
+    text(n.t,1480,y,54,'#ffb547','right');
+  });
+  const local=tracks[ti];
+  const title=local?local.name.replace(/\.\w+$/,''):phone&&phone.title;
+  if(title){
+    const playing=local?!audio.paused:phone.playing;
+    g.fillStyle='#5fd4ff';
+    if(playing){g.fillRect(100,890,12,44);g.fillRect(126,890,12,44)}
+    else{g.beginPath();g.moveTo(100,890);g.lineTo(140,912);g.lineTo(100,934);g.fill()}
+    text(title.slice(0,40),170,912,46);
+  }
+}
+
+$('pv').onclick=()=>{ init(); $('slot').appendChild(cv); (function f(){draw();requestAnimationFrame(f)})(); $('pv').disabled=true;
+  setTimeout(()=>receive('SMS: Léo'),5500) };
+
+$('vr').onclick=async()=>{
+  if(!isSecureContext||!navigator.xr){ $('msg').textContent='WebXR absent : ouvre la page en https:// dans le navigateur du Quest.';return }
+  let etape='ouverture de la session';
+  try{
+    let session;
+    // du plus complet au plus simple
+    for(const opts of [{optionalFeatures:['local','hand-tracking']},null]){
+      try{ session=await (opts?navigator.xr.requestSession('immersive-ar',opts):navigator.xr.requestSession('immersive-ar')); break }
+      catch(e){ if(!opts) throw e }
+    }
+    init();
+    const r=new THREE.WebGLRenderer({alpha:true,antialias:true});
+    r.xr.enabled=true;
+    etape='choix du repère';
+    let repere='local';
+    try{ await session.requestReferenceSpace(repere) }catch(e){ repere='viewer' }
+    r.xr.setReferenceSpaceType(repere);
+    etape='affichage';
+    await r.xr.setSession(session);
+    const scene=new THREE.Scene(), cam=new THREE.PerspectiveCamera();
+    const tex=new THREE.CanvasTexture(cv); tex.minFilter=THREE.LinearFilter;
+    const hud=new THREE.Mesh(new THREE.PlaneGeometry(1.6,1),new THREE.MeshBasicMaterial({map:tex,transparent:true,depthTest:false}));
+    scene.add(hud);
+    session.addEventListener('select',toggle);
+    session.addEventListener('squeeze',timer);
+    session.addEventListener('end',()=>{r.setAnimationLoop(null);r.dispose()});
+    const pos=new THREE.Vector3(), q=new THREE.Quaternion(), target=new THREE.Vector3();
+    let first=true;
+    r.setAnimationLoop(()=>{
+      const head=r.xr.getCamera(cam); head.matrixWorld.decompose(pos,q,new THREE.Vector3());
+      target.set(0,0,-1.3).applyQuaternion(q).add(pos);
+      // léger retard : plus confortable qu’un HUD collé aux yeux
+      if(first){hud.position.copy(target);hud.quaternion.copy(q);if(pos.lengthSq())first=false}
+      else{hud.position.lerp(target,.15);hud.quaternion.slerp(q,.15)}
+      draw(); tex.needsUpdate=true; r.render(scene,cam);
+    });
+  }catch(e){
+    const ok=m=>navigator.xr.isSessionSupported(m).catch(()=>false);
+    $('msg').textContent=`Échec (${etape}) : ${e.name}, ${e.message} | AR : ${await ok('immersive-ar')} | VR : ${await ok('immersive-vr')} | ${navigator.userAgent}`;
+  }
+};
+</script>
+</body>
+</html>
