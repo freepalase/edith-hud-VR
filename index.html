@@ -19,10 +19,11 @@ canvas.preview{display:block;width:100%;margin-top:12px;background:linear-gradie
 <label>Ville pour la météo<input id="city" value="Marseille"></label>
 <label>Canal ntfy secret (notifications du téléphone)<input id="topic" placeholder="ex. edith-k7q9x2m4p8"></label>
 <label>Musiques à lire dans le casque<input id="files" type="file" accept="audio/*" multiple></label>
+<button id="cam">Activer l’analyse d’objet</button>
 <button id="vr">Lancer sur le casque</button>
 <button id="pv">Aperçu à l’écran</button>
 <p>Droite : gâchette = lecture/pause, grip = minuteur. Gauche : gâchette = mode discret, grip = chronomètre. Le pincement de la main remplace la gâchette.</p>
-<p>Mains nues : pouce + index = lecture/pause (droite) ou mode discret (gauche). Pouce + majeur = minuteur (droite) ou chronomètre (gauche). Pouce + annulaire = mode Atelier.</p>
+<p>Mains nues : pouce + index = lecture/pause (droite) ou mode discret (gauche). Pouce + majeur = minuteur (droite) ou chronomètre (gauche). Pouce + annulaire = mode Atelier. Pouce + auriculaire = analyser l’objet au centre.</p>
 <p id="msg"></p>
 <div id="slot"></div>
 </main>
@@ -50,7 +51,7 @@ function mains(frame,session,ref){
   for(const src of session.inputSources){
     if(!src.hand) continue;
     const p=n=>frame.getJointPose(src.hand.get(n),ref)?.transform.position;
-    const pts=['thumb-tip','index-finger-tip','middle-finger-tip','ring-finger-tip'].map(p);
+    const pts=['thumb-tip','index-finger-tip','middle-finger-tip','ring-finger-tip','pinky-finger-tip'].map(p);
     if(pts.some(a=>!a)) continue;
     const d=pts.slice(1).map(a=>Math.hypot(a.x-pts[0].x,a.y-pts[0].y,a.z-pts[0].z));
     const c=src.handedness, m=Math.min(...d), doigt=d.indexOf(m);
@@ -58,9 +59,51 @@ function mains(frame,session,ref){
       pince[c]=true;
       if(doigt===1) c==='left'?stopwatch():timer();
       if(doigt===2) atelier=!atelier;
+      if(doigt===3) analyser();
     } else if(m>.04) pince[c]=false;
   }
 }
+// ---------- Analyse d'objet : tout se passe dans le casque ----------
+const video=document.createElement('video'); video.muted=true; video.playsInline=true;
+let modele=null, lens=null, duree_perso=180;
+const FR={person:'personne',bicycle:'vélo',car:'voiture',motorcycle:'moto',bus:'bus',truck:'camion',boat:'bateau',bird:'oiseau',cat:'chat',dog:'chien',horse:'cheval',backpack:'sac à dos',umbrella:'parapluie',handbag:'sac à main',suitcase:'valise','sports ball':'ballon',bottle:'bouteille','wine glass':'verre à vin',cup:'tasse ou verre',fork:'fourchette',knife:'couteau',spoon:'cuillère',bowl:'bol',banana:'banane',apple:'pomme',orange:'orange',pizza:'pizza',cake:'gâteau',chair:'chaise',couch:'canapé','potted plant':'plante en pot',bed:'lit','dining table':'table',toilet:'toilettes',tv:'écran / télé',laptop:'ordinateur portable',mouse:'souris',remote:'télécommande',keyboard:'clavier','cell phone':'téléphone',microwave:'micro-ondes',oven:'four',sink:'évier',refrigerator:'réfrigérateur',book:'livre',clock:'horloge',vase:'vase',scissors:'ciseaux','teddy bear':'peluche',toothbrush:'brosse à dents','traffic light':'feu tricolore','stop sign':'panneau stop',bench:'banc','fire hydrant':'bouche d’incendie'};
+function script(src){ return new Promise((ok,ko)=>{const e=document.createElement('script');e.src=src;e.onload=ok;e.onerror=()=>ko(new Error('chargement impossible'));document.head.appendChild(e)}) }
+async function preparer(){
+  $('msg').textContent='Préparation de l’analyse…';
+  try{
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:1280,height:960}});
+    await video.play();
+    await script('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
+    await script('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js');
+    modele=await cocoSsd.load();
+    $('msg').textContent='Analyse prête.';
+  }catch(e){ $('msg').textContent='Analyse indisponible : '+e.message }
+}
+let enCours=false;
+async function analyser(){
+  if(enCours)return; enCours=true;
+  try{
+    if(!modele){ lens={titre:'Active d’abord l’analyse sur la page',fin:Date.now()+4000}; return }
+    const c=document.createElement('canvas'); c.width=480; c.height=360;
+    const w=video.videoWidth*.6, h=video.videoHeight*.6;
+    c.getContext('2d').drawImage(video,(video.videoWidth-w)/2,(video.videoHeight-h)/2,w,h,0,0,480,360);
+    lens={titre:'ANALYSE…',image:c,fin:Date.now()+8000};
+    const liste=await modele.detect(c,10,.4);
+    const o=liste.find(({bbox:[x,y,l,t]})=>x<=240&&240<=x+l&&y<=180&&180<=y+t);
+    lens.titre=o?`${FR[o.class]||o.class} (${Math.round(o.score*100)} %)`:'Objet non reconnu';
+  }catch(e){ lens={titre:'Analyse impossible',fin:Date.now()+4000} }
+  finally{ enCours=false }
+}
+function dessinerLens(){
+  if(!lens||Date.now()>lens.fin)return;
+  carte(520,560,560,lens.image?300:80,.8);
+  text(lens.titre,800,600,44,'#cff4ff','center');
+  if(lens.image) g.drawImage(lens.image,650,640,300,200);
+}
+function minuteurPerso(){
+  if(end){ end=0; step=0 } else if(duree_perso){ end=Date.now()+duree_perso*1000; step=3 }
+}
+function regler(n){ duree_perso=Math.max(0,Math.min(5940,duree_perso+n)) }
 function beep(){ if(!ac)return; [0,.25,.5].forEach(t=>{const o=ac.createOscillator(),v=ac.createGain();o.frequency.value=1200;v.gain.value=.08;o.connect(v).connect(ac.destination);o.start(ac.currentTime+t);o.stop(ac.currentTime+t+.12)}) }
 
 async function weather(){
@@ -119,6 +162,8 @@ function draw(){
     if(t>2.9) text('E.D.I.T.H. READY'.slice(0,Math.floor((t-2.9)*22)),800,720,80,'#cff4ff','center');
     return;
   }
+  if(atelier){ arc(10,0,6.29,3); dessinerLens(); return }
+  dessinerLens();
   const now=new Date(), heure=now.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
   arc(10,0,6.29,3); arc(26,-.6,.6,2); arc(26,2.54,3.74,2);
   line([[40,150],[40,70],[100,30],[640,30],[690,60]]); line([[1560,150],[1560,70],[1500,30],[960,30],[910,60]]);
@@ -160,6 +205,7 @@ function atelierXR(scene,ref){
     ['TEMPS',()=>[new Date().toLocaleTimeString('fr-FR'),temp+(chrono?'  ⏱ '+duree((Date.now()-chrono)/1000):'')+(end>Date.now()?'  ⏳ '+duree((end-Date.now())/1000):'')],[['MINUTEUR',timer],['CHRONO',stopwatch]]],
     ['MESSAGES',()=>histo.length?histo.map(n=>new Date(n.at).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})+'  '+n.t):['Aucun message'],[['EFFACER',()=>histo=[]]]],
     ['AUDIO',()=>{const m=morceau();return m?[m.titre.slice(0,26),m.joue?'Lecture':'Pause']:['Aucun morceau']},[['◀◀',()=>saute(-1)],['▶ ❚❚',toggle],['▶▶',()=>saute(1)]]],
+    ['MINUTEUR',()=>['Durée choisie  '+duree(duree_perso),end>Date.now()?'Restant  '+duree((end-Date.now())/1000):'Arrêté'],[['−1m',()=>regler(-60)],['+1m',()=>regler(60)],['−10s',()=>regler(-10)],['+10s',()=>regler(10)],['GO/■',minuteurPerso]]],
     ['RÉGLAGES',()=>['Opacité '+Math.round(opacite*100)+' %',batteries()],[['RECENTRER',()=>replacer=true],['FERMER',()=>atelier=false]]]
   ];
   const fen=defs.map(([nom,lignes,boutons])=>{
@@ -185,7 +231,7 @@ function atelierXR(scene,ref){
     maj(frame,session,tete,q){
       if(atelier&&(replacer||!ouvert&&!fen[0].userData.pose)){
         const cap=new THREE.Euler().setFromQuaternion(q,'YXZ').y;
-        fen.forEach((m,i)=>{ const a=cap+[.6,.2,-.2,-.6][i]; m.position.set(tete.x-Math.sin(a)*1.1,tete.y-.08,tete.z-Math.cos(a)*1.1); m.lookAt(tete); m.userData.pose=true });
+        fen.forEach((m,i)=>{ const a=cap+[.85,.42,0,-.42,-.85][i]; m.position.set(tete.x-Math.sin(a)*1.1,tete.y-.08,tete.z-Math.cos(a)*1.1); m.lookAt(tete); m.userData.pose=true });
         replacer=false;
       }
       ouvert=atelier;
@@ -216,6 +262,7 @@ function atelierXR(scene,ref){
   };
 }
 
+$('cam').onclick=preparer;
 $('pv').onclick=()=>{ init(); $('slot').appendChild(cv); (function f(){draw();requestAnimationFrame(f)})(); $('pv').disabled=true;
   setTimeout(()=>receive('SMS: Léo'),5500) };
 
@@ -241,7 +288,7 @@ $('vr').onclick=async()=>{
     const scene=new THREE.Scene(), cam=new THREE.PerspectiveCamera();
     const tex=new THREE.CanvasTexture(cv); tex.minFilter=THREE.LinearFilter;
     const hud=new THREE.Mesh(new THREE.PlaneGeometry(1.6,1),new THREE.MeshBasicMaterial({map:tex,transparent:true,depthTest:false}));
-    scene.add(hud);
+    hud.renderOrder=1; scene.add(hud);
     const ref=await session.requestReferenceSpace(repere);
     const ate=atelierXR(scene,ref);
     let enAtelier=false;
@@ -258,7 +305,7 @@ $('vr').onclick=async()=>{
       // léger retard : plus confortable qu’un HUD collé aux yeux
       if(first){hud.position.copy(target);hud.quaternion.copy(q);if(pos.lengthSq())first=false}
       else{hud.position.lerp(target,.15);hud.quaternion.slerp(q,.15)}
-      mains(frame,session,ref); draw(); hud.visible=!atelier||performance.now()-start<4500; ate.maj(frame,session,pos,q); tex.needsUpdate=true; r.render(scene,cam);
+      mains(frame,session,ref); draw(); ate.maj(frame,session,pos,q); tex.needsUpdate=true; r.render(scene,cam);
     });
   }catch(e){
     const ok=m=>navigator.xr.isSessionSupported(m).catch(()=>false);
